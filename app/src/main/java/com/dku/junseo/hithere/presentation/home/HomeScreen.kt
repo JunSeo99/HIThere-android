@@ -40,6 +40,18 @@ import kotlinx.coroutines.launch
 import kotlin.math.cos
 import kotlin.math.sin
 
+/**
+ * 레이더에 표시할 사용자 마커
+ * @property distance 중심으로부터의 거리 (0.0 ~ 1.0, 1.0 = 레이더 끝)
+ * @property angle 각도 (0 ~ 360도)
+ * @property isConnected 이미 연결된 사용자 여부 (true: 초록색, false: 파란색)
+ */
+data class UserMarker(
+    val distance: Float,  // 0.0 ~ 1.0
+    val angle: Float,     // 0 ~ 360
+    val isConnected: Boolean
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
@@ -98,6 +110,18 @@ fun HomeScreen(
                         duration = SnackbarDuration.Short
                     )
                 }
+                HomeEvent.MatchFound -> {
+                    snackbarHostState.showSnackbar(
+                        message = "매칭이 완료되었습니다",
+                        duration = SnackbarDuration.Short
+                    )
+                }
+                HomeEvent.MatchNotFound -> {
+                    snackbarHostState.showSnackbar(
+                        message = "현재 매칭 가능한 사용자가 없습니다",
+                        duration = SnackbarDuration.Short
+                    )
+                }
             }
         }
     }
@@ -115,7 +139,6 @@ fun HomeScreen(
     }
 
     var selectedRadius by remember { mutableStateOf(200) }
-    var isMatching by remember { mutableStateOf(false) }
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -171,7 +194,10 @@ fun HomeScreen(
                 Spacer(modifier = Modifier.height(16.dp))
 
                 // Radar Animation
-                AnimatedRadar(isMatching = isMatching)
+                AnimatedRadar(
+                    isMatching = uiState.isMatching,
+                    userMarkers = uiState.userMarkers
+                )
 
                 Spacer(modifier = Modifier.height(16.dp))
 
@@ -227,14 +253,13 @@ fun HomeScreen(
                 // Matching Button
                 Button(
                     onClick = {
-                        isMatching = !isMatching
-                        if (isMatching) {
-                            onStartMatching()
-                        }
+                        onStartMatching()
+                        viewModel.requestMatch()
                     },
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(56.dp),
+                    enabled = !uiState.isMatching,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = Primary500,
                         contentColor = SurfaceWhite
@@ -248,7 +273,7 @@ fun HomeScreen(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = if (isMatching) "매칭 중..." else "매칭 시작하기",
+                        text = if (uiState.isMatching) "매칭 중..." else "매칭 시작하기",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -288,7 +313,10 @@ fun HomeScreen(
 }
 
 @Composable
-fun AnimatedRadar(isMatching: Boolean) {
+fun AnimatedRadar(
+    isMatching: Boolean,
+    userMarkers: List<UserMarker> = emptyList()
+) {
     val infiniteTransition = rememberInfiniteTransition(label = "radar")
     val rotation by infiniteTransition.animateFloat(
         initialValue = 0f,
@@ -308,6 +336,17 @@ fun AnimatedRadar(isMatching: Boolean) {
             repeatMode = RepeatMode.Reverse
         ),
         label = "pulse"
+    )
+
+    // Twinkle animation for star markers
+    val twinkle by infiniteTransition.animateFloat(
+        initialValue = 0.6f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(800, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "twinkle"
     )
 
     Box(
@@ -331,6 +370,54 @@ fun AnimatedRadar(isMatching: Boolean) {
                     radius = radius,
                     center = Offset(centerX, centerY),
                     style = Stroke(width = 1.dp.toPx())
+                )
+            }
+
+            // Draw user markers (별 모양)
+            userMarkers.forEach { marker ->
+                val markerAngle = Math.toRadians(marker.angle.toDouble())
+                val markerDistance = maxRadius * marker.distance
+                val markerX = centerX + (markerDistance * cos(markerAngle)).toFloat()
+                val markerY = centerY + (markerDistance * sin(markerAngle)).toFloat()
+
+                val markerColor = if (marker.isConnected) {
+                    Color(0xFF28A745) // Success Green
+                } else {
+                    Primary400 // Blue
+                }
+
+                // 입체적인 별 효과 - Outer glow
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            markerColor.copy(alpha = 0.6f * twinkle),
+                            markerColor.copy(alpha = 0f)
+                        ),
+                        radius = 12f
+                    ),
+                    radius = 8f,
+                    center = Offset(markerX, markerY)
+                )
+
+                // Main star body
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = 0.8f * twinkle),
+                            markerColor.copy(alpha = twinkle),
+                            markerColor.copy(alpha = 0.6f * twinkle)
+                        ),
+                        radius = 4f
+                    ),
+                    radius = 4f,
+                    center = Offset(markerX, markerY)
+                )
+
+                // Inner highlight (별처럼 반짝이는 효과)
+                drawCircle(
+                    color = Color.White.copy(alpha = 0.9f * twinkle),
+                    radius = 1.5f,
+                    center = Offset(markerX - 1f, markerY - 1f)
                 )
             }
 

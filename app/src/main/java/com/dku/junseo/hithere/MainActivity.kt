@@ -18,6 +18,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dku.junseo.hithere.presentation.auth.login.LoginScreen
 import com.dku.junseo.hithere.presentation.auth.register.RegisterScreen
 import com.dku.junseo.hithere.presentation.auth.session.SessionViewModel
+import com.dku.junseo.hithere.presentation.chatlist.ChatListScreen
 import com.dku.junseo.hithere.presentation.home.HomeScreen
 import com.dku.junseo.hithere.ui.theme.HIThereTheme
 import dagger.hilt.android.AndroidEntryPoint
@@ -38,24 +39,39 @@ class MainActivity : ComponentActivity() {
                     var currentScreen by remember { mutableStateOf(AuthScreen.Login) }
 
                     LaunchedEffect(sessionState.isLoggedIn) {
-                        if (!sessionState.isLoggedIn) {
-                            currentScreen = AuthScreen.Login
+                        currentScreen = if (sessionState.isLoggedIn) {
+                            if (currentScreen == AuthScreen.ChatList) {
+                                AuthScreen.ChatList
+                            } else {
+                                AuthScreen.Home
+                            }
+                        } else {
+                            AuthScreen.Login
                         }
                     }
 
                     when {
                         sessionState.isLoggedIn -> {
-                            HomeScreen(
-                                onNavigateToProfile = {
-                                    // TODO: Navigate to profile
-                                },
-                                onNavigateToChat = {
-                                    // TODO: Navigate to chat list
-                                },
-                                onStartMatching = {
-                                    // TODO: Start matching process
+                            when (currentScreen) {
+                                AuthScreen.ChatList -> {
+                                    ChatListScreen(
+                                        onNavigateBack = { currentScreen = AuthScreen.Home }
+                                    )
                                 }
-                            )
+                                else -> {
+                                    HomeScreen(
+                                        onNavigateToProfile = {
+                                            // TODO: Navigate to profile
+                                        },
+                                        onNavigateToChat = {
+                                            currentScreen = AuthScreen.ChatList
+                                        },
+                                        onStartMatching = {
+                                            // TODO: Start matching process
+                                        }
+                                    )
+                                }
+                            }
                         }
                         currentScreen == AuthScreen.Login -> {
                             LoginScreen(
@@ -84,5 +100,6 @@ class MainActivity : ComponentActivity() {
 private enum class AuthScreen {
     Login,
     Register,
-    Home
+    Home,
+    ChatList
 }
