@@ -1,6 +1,9 @@
 package com.dku.junseo.hithere.di
 
+import com.dku.junseo.hithere.data.source.local.preferences.AuthPreferences
+import com.dku.junseo.hithere.data.source.remote.AuthInterceptor
 import com.dku.junseo.hithere.data.source.remote.api.AuthApi
+import com.dku.junseo.hithere.data.source.remote.api.UserApi
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import dagger.Module
@@ -20,8 +23,11 @@ object NetworkModule {
 
     @Provides
     @Singleton
-    fun provideOkHttpClient(): OkHttpClient {
+    fun provideOkHttpClient(
+        authPreferences: AuthPreferences
+    ): OkHttpClient {
         return OkHttpClient.Builder()
+            .addInterceptor(AuthInterceptor(authPreferences))
             .addInterceptor(
                 HttpLoggingInterceptor().apply {
                     level = HttpLoggingInterceptor.Level.BODY
@@ -48,7 +54,7 @@ object NetworkModule {
         moshi: Moshi
     ): Retrofit {
         return Retrofit.Builder()
-            .baseUrl("https://api.hithere.com/") // TODO: Replace with actual API URL
+            .baseUrl("http://10.0.2.2:8080/")
             .client(okHttpClient)
             .addConverterFactory(MoshiConverterFactory.create(moshi))
             .build()
@@ -58,5 +64,11 @@ object NetworkModule {
     @Singleton
     fun provideAuthApi(retrofit: Retrofit): AuthApi {
         return retrofit.create(AuthApi::class.java)
+    }
+
+    @Provides
+    @Singleton
+    fun provideUserApi(retrofit: Retrofit): UserApi {
+        return retrofit.create(UserApi::class.java)
     }
 }

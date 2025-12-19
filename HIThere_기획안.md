@@ -71,24 +71,26 @@
                     ↓                      ↓
 ┌─────────────────────────────┐  ┌────────────────────────────┐
 │   Application Server        │  │   WebSocket Server         │
-│   (Spring Boot / Node.js)   │  │   (Socket.io / STOMP)      │
+│   (Spring Boot / Node.js)   │  │   (Native WebSocket)       │
 │                             │  │                            │
 │  ┌────────────────────┐    │  │  ┌──────────────────────┐ │
 │  │ Auth Service       │    │  │  │ Chat Handler         │ │
 │  │ User Service       │    │  │  │ Presence Manager     │ │
-│  │ Match Service      │    │  │  │ Message Broker       │ │
-│  │ Location Service   │    │  │  └──────────────────────┘ │
-│  │ Chat Service       │    │  │                            │
+│  │ Match Service      │    │  │  │ Connection Pool      │ │
+│  │ Location Service   │    │  │  │ Heartbeat Monitor    │ │
+│  │ Chat Service       │    │  │  └──────────────────────┘ │
 │  └────────────────────┘    │  └────────────┬───────────────┘
 └──────────┬──────────────────┘               │
            │                                  │
            ↓                                  ↓
 ┌──────────────────────────────────────────────────────────────┐
 │                      Data Layer                               │
-│  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐          │
-│  │  MongoDB    │  │   Redis     │  │  Firebase   │          │
-│  │ (Geospatial)│  │  (Cache)    │  │   (Auth)    │          │
-│  └─────────────┘  └─────────────┘  └─────────────┘          │
+│  ┌─────────────┐                       ┌─────────────┐       │
+│  │  MongoDB    │                       │  Firebase   │       │
+│  │ (Geospatial,│                       │   (Auth)    │       │
+│  │ Aggregation,│                       └─────────────┘       │
+│  │ Cache)      │                                             │
+│  └─────────────┘                                             │
 └──────────────────────────────────────────────────────────────┘
 ```
 
@@ -98,10 +100,10 @@
 ```yaml
 framework: Spring Boot 3.2 (Kotlin) | Node.js 20 (TypeScript)
 api: REST (Spring WebFlux) + GraphQL (Optional)
-realtime: WebSocket (STOMP) | Socket.io
+realtime: Native WebSocket (RFC 6455) with Ping/Pong heartbeat
 database:
-  primary: MongoDB 7.0 + Geospatial Queries (2dsphere)
-  cache: Redis 7 (session, location cache, pub/sub)
+  primary: MongoDB 7.0 + Geospatial Queries (2dsphere) + Aggregation Pipeline
+  cache: MongoDB In-Memory Cache + Aggregation (no Redis)
   search: Elasticsearch 8 (optional, chat history)
 auth: Firebase Authentication + JWT
 storage: AWS S3 | Firebase Storage (profile images)
@@ -115,17 +117,17 @@ monitoring: Prometheus + Grafana, Sentry
 language: Kotlin 1.9
 architecture: MVVM + Clean Architecture
 di: Hilt (Dagger)
-async: RxJava3 | Coroutines + Flow (권장)
+async: Coroutines + Flow
 network:
   http: Retrofit2 + OkHttp3
-  socket: Socket.io-client-java | Scarlet (STOMP)
-  serialization: Moshi | Kotlinx.serialization
+  socket: OkHttp WebSocket (Native WebSocket)
+  serialization: Kotlinx.serialization
 local_db: Room 2.6
 paging: Paging 3
-image: Glide | Coil
+image: Coil
 location: Google Play Services Location API
 auth: Firebase Auth SDK
-reactive: RxJava3 | LiveData + Flow
+reactive: LiveData + Flow
 ui: Jetpack Compose | XML (Material 3)
 ```
 
@@ -203,10 +205,27 @@ ui: Jetpack Compose | XML (Material 3)
   matchRadius: 200, // meters
   isActive: true,
 
+  // FCM Push Notification (다중 기기 지원)
+  devices: [
+    {
+      deviceId: "device_unique_id_123",
+      fcmToken: "fcm_token_string_here",
+      platform: "android", // android, ios
+      appVersion: "1.0.0",
+      lastActive: ISODate("2024-01-01T12:00:00Z"),
+      createdAt: ISODate("2024-01-01T00:00:00Z")
+    }
+  ],
+
   // Preferences
   preferences: {
     receiveNotifications: true,
-    showOnlineStatus: true
+    showOnlineStatus: true,
+    notificationTypes: {
+      newMatch: true,
+      newMessage: true,
+      readReceipt: false
+    }
   },
 
   // Metadata
@@ -220,6 +239,8 @@ db.users.createIndex({ email: 1 }, { unique: true });
 db.users.createIndex({ studentId: 1 }, { unique: true });
 db.users.createIndex({ location: "2dsphere" }); // Geospatial index
 db.users.createIndex({ isActive: 1, locationUpdatedAt: -1 });
+db.users.createIndex({ "devices.fcmToken": 1 }); // FCM token lookup
+db.users.createIndex({ "devices.deviceId": 1 }); // Device ID lookup
 ```
 
 #### 3.2.2 Chat Rooms Collection
@@ -401,37 +422,102 @@ db.users.aggregate([
 ]);
 ```
 
-### 3.4 Redis 캐시 구조
+### 3.4 MongoDB 캐싱 및 최적화 전략
+
+#### 3.4.1 인메모리 캐싱 (애플리케이션 레벨)
+
+```javascript
+// User Online Status Cache (In-Memory with TTL)
+const onlineUsersCache = new Map();
+// key: userId, value: { isOnline: true, lastSeen: timestamp, ttl: 300s }
+
+// Location Cache (Hot data in Memory)
+const locationCache = new Map();
+// key: userId, value: { longitude, latitude, updatedAt, ttl: 300s }
+
+// Unread Count Cache
+const unreadCountCache = new Map();
+// key: "roomId:userId", value: { count: 5, ttl: 3600s }
+```
+
+#### 3.4.2 MongoDB Aggregation 활용
+
+```javascript
+// 1. 근처 활성 사용자 조회 (Aggregation으로 캐싱 효과)
+db.users.aggregate([
+  {
+    $geoNear: {
+      near: { type: "Point", coordinates: [127.xxxxx, 37.xxxxx] },
+      distanceField: "distance",
+      maxDistance: 200,
+      spherical: true,
+      query: {
+        isActive: true,
+        locationUpdatedAt: { $gte: new Date(Date.now() - 300000) } // 5분 이내
+      }
+    }
+  },
+  { $limit: 50 },
+  { $project: { _id: 1, nickname: 1, distance: 1 } }
+]);
+
+// 2. 읽지 않은 메시지 수 계산 (Aggregation)
+db.messages.aggregate([
+  {
+    $match: {
+      chatRoomId: ObjectId("..."),
+      senderId: { $ne: currentUserId },
+      isRead: false
+    }
+  },
+  {
+    $group: {
+      _id: "$chatRoomId",
+      unreadCount: { $sum: 1 }
+    }
+  }
+]);
+
+// 3. 채팅방 목록 with 최신 메시지 (Lookup)
+db.chatRooms.aggregate([
+  {
+    $match: {
+      "participants.userId": currentUserId,
+      status: "active"
+    }
+  },
+  {
+    $lookup: {
+      from: "messages",
+      let: { roomId: "$_id" },
+      pipeline: [
+        { $match: { $expr: { $eq: ["$chatRoomId", "$$roomId"] } } },
+        { $sort: { createdAt: -1 } },
+        { $limit: 1 }
+      ],
+      as: "lastMessageDetails"
+    }
+  },
+  {
+    $unwind: { path: "$lastMessageDetails", preserveNullAndEmptyArrays: true }
+  },
+  { $sort: { "lastMessageDetails.createdAt": -1 } }
+]);
+```
+
+#### 3.4.3 Connection Pool 최적화
 
 ```yaml
-# User Online Status
-key: "user:online:{userId}"
-type: String
-value: "true"
-ttl: 300
+MongoDB Connection Settings:
+  minPoolSize: 10
+  maxPoolSize: 100
+  maxIdleTimeMS: 30000
+  waitQueueTimeoutMS: 5000
 
-# User Location Cache (Hot data)
-key: "user:location:{userId}"
-type: Hash
-fields:
-  longitude: "127.xxxxx"
-  latitude: "37.xxxxx"
-  updated_at: "1234567890"
-ttl: 300
-
-# Nearby Users GeoSet (Redis Geospatial)
-key: "geo:active_users"
-type: GeoSet
-commands:
-  - GEOADD geo:active_users 127.xxxxx 37.xxxxx userId
-  - GEORADIUS geo:active_users 127.xxxxx 37.xxxxx 200 m
-ttl: 300
-
-# Chat Room Unread Count
-key: "chatroom:{roomId}:unread:{userId}"
-type: String
-value: "5"
-ttl: 3600
+Aggregation Cache:
+  - Pipeline 결과를 애플리케이션 메모리에 짧은 시간(30초-5분) 캐싱
+  - 위치 기반 쿼리는 결과를 1-2분간 캐싱
+  - 읽지 않은 메시지 수는 메시지 수신 시마다 갱신
 ```
 
 ---
@@ -559,6 +645,61 @@ Response: 200 OK
     "timestamp": "2024-01-01T00:00:00Z"
   }
 Rate Limit: 120 requests/hour
+
+---
+
+POST /api/v1/users/me/devices
+Description: FCM 토큰 등록 (기기 등록)
+Request:
+  {
+    "deviceId": "device_unique_id_123",
+    "fcmToken": "fcm_token_string_here",
+    "platform": "android",
+    "appVersion": "1.0.0"
+  }
+Response: 201 Created
+  {
+    "deviceId": "device_unique_id_123",
+    "registered": true,
+    "timestamp": "2024-01-01T00:00:00Z"
+  }
+Errors:
+  - 400: Invalid device data
+  - 409: Device already registered (will update FCM token)
+
+---
+
+DELETE /api/v1/users/me/devices/{deviceId}
+Description: 기기 등록 해제 (로그아웃 시)
+Response: 204 No Content
+Errors:
+  - 404: Device not found
+
+---
+
+PATCH /api/v1/users/me/preferences
+Description: 알림 설정 변경
+Request:
+  {
+    "receiveNotifications": true,
+    "notificationTypes": {
+      "newMatch": true,
+      "newMessage": true,
+      "readReceipt": false
+    }
+  }
+Response: 200 OK
+  {
+    "preferences": {
+      "receiveNotifications": true,
+      "showOnlineStatus": true,
+      "notificationTypes": {
+        "newMatch": true,
+        "newMessage": true,
+        "readReceipt": false
+      }
+    }
+  }
 ```
 
 #### 4.1.3 매칭 (Matching)
@@ -803,194 +944,427 @@ Response: 200 OK
 
 ## 5. WebSocket 통신 프로토콜 설계
 
-### 5.1 WebSocket 연결 아키텍처
+### 5.1 WebSocket 연결 아키텍처 (Native WebSocket RFC 6455)
 
 ```
-Client (Android)                Server (Socket.io / STOMP)
+Client (Android)                Server (Native WebSocket)
      │                                    │
-     ├──[1] Connect with JWT token       │
+     ├──[1] WebSocket Handshake          │
+     │     Upgrade: websocket             │
+     │     Sec-WebSocket-Key: ...         │
+     │     Authorization: Bearer {token}  │
      │────────────────────────────────────>│
      │                                    │
-     │<───[2] Connection ACK + Session ID─┤
+     │<───[2] 101 Switching Protocols────┤
+     │     Upgrade: websocket             │
+     │     Connection: Upgrade            │
      │                                    │
-     ├──[3] Subscribe to channels        │
+     ├──[3] Authenticate                  │
+     │  {"type":"auth","token":"..."}    │
      │────────────────────────────────────>│
-     │    - /user/{userId}/chat           │
-     │    - /chatroom/{roomId}            │
      │                                    │
-     │<───[4] Subscription confirmed─────┤
+     │<───[4] Auth Success + Session ID──┤
+     │  {"type":"auth_success","sid":"..."}
      │                                    │
-     ├──[5] Send message                  │
+     ├──[5] Subscribe to room             │
+     │  {"type":"subscribe","roomId":"..."}
      │────────────────────────────────────>│
+     │                                    │
+     │<───[6] Subscription confirmed─────┤
+     │                                    │
+     │◄────[Ping/Pong Heartbeat 30s]────►│
+     │                                    │
+     ├──[7] Send message                  │
+     │  {"type":"message","data":{...}}   │
+     │────────────────────────────────────>│
+     │                                    │
+     │<───[8] Message ACK────────────────┤
+     │  {"type":"ack","msgId":"..."}     │
      │                                    │
      │                  [Server broadcasts to room participants]
      │                                    │
-     │<───[6] Receive message────────────┤
+     │<───[9] Receive message────────────┤
+     │  {"type":"message","data":{...}}   │
      │                                    │
-     ├──[7] Send read receipt             │
+     ├──[10] Send read receipt            │
      │────────────────────────────────────>│
      │                                    │
-     │<───[8] Read receipt broadcasted───┤
+     │<───[11] Read receipt broadcasted──┤
      │                                    │
 ```
 
-### 5.2 Socket.io 이벤트 설계
+### 5.2 연결 관리 및 Heartbeat
 
-#### 5.2.1 연결 이벤트
+#### 5.2.1 Heartbeat (Ping/Pong) 메커니즘
 
-```javascript
-// Client → Server: Connection
-socket.emit('authenticate', {
-  token: 'jwt_token_here'
-});
+```yaml
+Heartbeat Configuration:
+  interval: 30초
+  timeout: 10초
+  max_missed: 3회
 
-// Server → Client: Connection Response
-socket.on('authenticated', (data) => {
-  // data: { userId, sessionId, timestamp }
-});
+Server → Client Ping:
+  - 서버가 30초마다 Ping 프레임 전송
+  - Opcode: 0x9 (Ping)
+  - Payload: timestamp
 
-socket.on('auth_error', (error) => {
-  // error: { code, message }
-});
+Client → Server Pong:
+  - 클라이언트가 Ping 수신 시 즉시 Pong 응답
+  - Opcode: 0xA (Pong)
+  - Payload: 동일한 timestamp 반환
+
+Connection Monitoring:
+  - 3회 연속 Pong 미수신 시 연결 종료
+  - 클라이언트 측에서도 Pong 미수신 감지
+  - 자동 재연결 로직 실행
 ```
 
-#### 5.2.2 채팅 메시지 이벤트
+#### 5.2.2 백엔드 레이스 컨디션 해결
 
-```javascript
-// [Client → Server] Send Message
-socket.emit('chat:send', {
-  chatRoomId: '507f1f77bcf86cd799439012',
-  content: '안녕하세요!',
-  messageType: 'text',
-  tempId: 'client_temp_id_123'
-});
+```kotlin
+// Spring Boot WebSocket Handler
+@Component
+class WebSocketConnectionManager {
+    // Thread-safe ConcurrentHashMap으로 소켓 인스턴스 관리
+    private val connections = ConcurrentHashMap<String, WebSocketSession>()
+    private val userSessions = ConcurrentHashMap<String, MutableSet<String>>()
 
-// [Server → Client] Message Sent Confirmation
-socket.on('chat:sent', (data) => {
-  /*
-  {
-    tempId: 'client_temp_id_123',
-    message: {
-      _id: '507f1f77bcf86cd799439015',
-      chatRoomId: '507f1f77bcf86cd799439012',
-      senderId: '507f1f77bcf86cd799439011',
-      content: '안녕하세요!',
-      messageType: 'text',
-      createdAt: '2024-01-01T12:00:00Z',
-      isRead: false
+    // ReentrantLock을 사용한 동기화
+    private val locks = ConcurrentHashMap<String, ReentrantLock>()
+
+    fun addConnection(userId: String, sessionId: String, session: WebSocketSession) {
+        val lock = locks.computeIfAbsent(userId) { ReentrantLock() }
+        lock.lock()
+        try {
+            // 1. 기존 세션 정리
+            userSessions[userId]?.forEach { oldSessionId ->
+                connections[oldSessionId]?.let { oldSession ->
+                    if (oldSession.isOpen) {
+                        // 중복 로그인 처리: 기존 세션에 알림 후 종료
+                        oldSession.sendMessage(TextMessage(
+                            """{"type":"duplicate_login","message":"다른 기기에서 로그인"}"""
+                        ))
+                        oldSession.close(CloseStatus.NORMAL)
+                    }
+                }
+                connections.remove(oldSessionId)
+            }
+
+            // 2. 새 세션 등록
+            connections[sessionId] = session
+            userSessions.computeIfAbsent(userId) { ConcurrentHashMap.newKeySet() }
+                .add(sessionId)
+
+            logger.info("Connection added: userId=$userId, sessionId=$sessionId")
+        } finally {
+            lock.unlock()
+        }
     }
+
+    fun removeConnection(sessionId: String) {
+        val session = connections.remove(sessionId)
+        session?.let {
+            // userId 역조회
+            userSessions.entries.find { it.value.contains(sessionId) }?.let { entry ->
+                val userId = entry.key
+                val lock = locks.computeIfAbsent(userId) { ReentrantLock() }
+                lock.lock()
+                try {
+                    entry.value.remove(sessionId)
+                    if (entry.value.isEmpty()) {
+                        userSessions.remove(userId)
+                        locks.remove(userId)
+                    }
+                } finally {
+                    lock.unlock()
+                }
+            }
+        }
+    }
+
+    // 메시지 전송 시 동기화
+    fun sendToUser(userId: String, message: String) {
+        userSessions[userId]?.forEach { sessionId ->
+            connections[sessionId]?.let { session ->
+                synchronized(session) { // WebSocketSession은 thread-safe하지 않음
+                    if (session.isOpen) {
+                        try {
+                            session.sendMessage(TextMessage(message))
+                        } catch (e: Exception) {
+                            logger.error("Failed to send message: $e")
+                            removeConnection(sessionId)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Heartbeat 관리자
+@Component
+class HeartbeatManager(
+    private val connectionManager: WebSocketConnectionManager
+) {
+    private val lastPongTimes = ConcurrentHashMap<String, Long>()
+
+    @Scheduled(fixedDelay = 30000) // 30초마다
+    fun sendPing() {
+        val now = System.currentTimeMillis()
+        connectionManager.getAllSessions().forEach { (sessionId, session) ->
+            synchronized(session) {
+                if (session.isOpen) {
+                    try {
+                        // Ping 전송 (WebSocket Ping frame)
+                        session.sendMessage(PingMessage(ByteBuffer.wrap(now.toString().toByteArray())))
+
+                        // Pong 타임아웃 체크
+                        val lastPong = lastPongTimes[sessionId] ?: now
+                        if (now - lastPong > 90000) { // 90초 (3회 실패)
+                            logger.warn("Heartbeat timeout for session: $sessionId")
+                            session.close(CloseStatus.GOING_AWAY)
+                            connectionManager.removeConnection(sessionId)
+                        }
+                    } catch (e: Exception) {
+                        logger.error("Heartbeat error: $e")
+                        connectionManager.removeConnection(sessionId)
+                    }
+                }
+            }
+        }
+    }
+
+    fun recordPong(sessionId: String) {
+        lastPongTimes[sessionId] = System.currentTimeMillis()
+    }
+}
+```
+
+#### 5.2.3 메시지 전송 동기화
+
+```kotlin
+// 채팅방 메시지 브로드캐스트
+class ChatMessageService(
+    private val connectionManager: WebSocketConnectionManager,
+    private val messageRepository: MessageRepository
+) {
+    // 메시지 전송 큐 (순서 보장)
+    private val messageQueues = ConcurrentHashMap<String, LinkedBlockingQueue<Message>>()
+
+    suspend fun broadcastMessage(chatRoomId: String, message: Message) = coroutineScope {
+        // 1. DB에 저장 (단일 트랜잭션)
+        val savedMessage = messageRepository.save(message)
+
+        // 2. 참가자 조회 (MongoDB Aggregation)
+        val participants = chatRoomRepository.getParticipants(chatRoomId)
+
+        // 3. 각 참가자에게 전송 (병렬 처리)
+        participants.map { userId ->
+            async {
+                val messageJson = Json.encodeToString(savedMessage)
+                connectionManager.sendToUser(userId, messageJson)
+            }
+        }.awaitAll()
+    }
+}
+```
+
+### 5.3 Native WebSocket 프로토콜 설계
+
+#### 5.3.1 연결 및 인증 이벤트
+
+```json
+// Client → Server: Authentication
+{
+  "type": "auth",
+  "token": "jwt_token_here"
+}
+
+// Server → Client: Authentication Success
+{
+  "type": "auth_success",
+  "data": {
+    "userId": "507f1f77bcf86cd799439011",
+    "sessionId": "session_id_123",
+    "timestamp": "2024-01-01T12:00:00Z"
   }
-  */
-});
+}
+
+// Server → Client: Authentication Error
+{
+  "type": "auth_error",
+  "error": {
+    "code": "INVALID_TOKEN",
+    "message": "Invalid or expired token"
+  }
+}
+
+// Client → Server: Subscribe to Room
+{
+  "type": "subscribe",
+  "roomId": "507f1f77bcf86cd799439012"
+}
+
+// Server → Client: Subscription Success
+{
+  "type": "subscribe_success",
+  "roomId": "507f1f77bcf86cd799439012"
+}
+```
+
+#### 5.3.2 채팅 메시지 이벤트
+
+```json
+// [Client → Server] Send Message
+{
+  "type": "message",
+  "data": {
+    "chatRoomId": "507f1f77bcf86cd799439012",
+    "content": "안녕하세요!",
+    "messageType": "text",
+    "tempId": "client_temp_id_123"
+  }
+}
+
+// [Server → Client] Message ACK (전송 확인)
+{
+  "type": "message_ack",
+  "data": {
+    "tempId": "client_temp_id_123",
+    "messageId": "507f1f77bcf86cd799439015",
+    "status": "sent",
+    "timestamp": "2024-01-01T12:00:00Z"
+  }
+}
 
 // [Server → Client] Receive New Message
-socket.on('chat:message', (data) => {
-  /*
-  {
-    message: {
-      _id: '507f1f77bcf86cd799439016',
-      chatRoomId: '507f1f77bcf86cd799439012',
-      senderId: '507f1f77bcf86cd799439013',
-      senderNickname: '익명456',
-      senderProfileImage: 'https://...',
-      content: '반갑습니다!',
-      messageType: 'text',
-      createdAt: '2024-01-01T12:01:00Z',
-      isRead: false
-    }
+{
+  "type": "message",
+  "data": {
+    "_id": "507f1f77bcf86cd799439016",
+    "chatRoomId": "507f1f77bcf86cd799439012",
+    "senderId": "507f1f77bcf86cd799439013",
+    "senderNickname": "익명456",
+    "senderProfileImage": "https://...",
+    "content": "반갑습니다!",
+    "messageType": "text",
+    "createdAt": "2024-01-01T12:01:00Z",
+    "isRead": false
   }
-  */
-});
+}
 ```
 
-#### 5.2.3 읽음 처리 이벤트
+#### 5.3.3 읽음 처리 이벤트
 
-```javascript
+```json
 // [Client → Server] Mark Messages as Read
-socket.emit('chat:read', {
-  chatRoomId: '507f1f77bcf86cd799439012',
-  messageIds: ['507f1f77bcf86cd799439015', '507f1f77bcf86cd799439016']
-});
-
-// [Server → Client] Read Receipt
-socket.on('chat:read_receipt', (data) => {
-  /*
-  {
-    chatRoomId: '507f1f77bcf86cd799439012',
-    userId: '507f1f77bcf86cd799439013',
-    messageIds: ['507f1f77bcf86cd799439015'],
-    readAt: '2024-01-01T12:02:00Z'
+{
+  "type": "read_receipt",
+  "data": {
+    "chatRoomId": "507f1f77bcf86cd799439012",
+    "messageIds": ["507f1f77bcf86cd799439015", "507f1f77bcf86cd799439016"]
   }
-  */
-});
+}
+
+// [Server → Client] Read Receipt Broadcast
+{
+  "type": "read_receipt",
+  "data": {
+    "chatRoomId": "507f1f77bcf86cd799439012",
+    "userId": "507f1f77bcf86cd799439013",
+    "messageIds": ["507f1f77bcf86cd799439015"],
+    "readAt": "2024-01-01T12:02:00Z"
+  }
+}
 ```
 
-#### 5.2.4 타이핑 인디케이터
+#### 5.3.4 타이핑 인디케이터
 
-```javascript
+```json
 // [Client → Server] User is Typing
-socket.emit('chat:typing', {
-  chatRoomId: '507f1f77bcf86cd799439012',
-  isTyping: true
-});
+{
+  "type": "typing",
+  "data": {
+    "chatRoomId": "507f1f77bcf86cd799439012",
+    "isTyping": true
+  }
+}
 
 // [Server → Client] Other User Typing Status
-socket.on('chat:user_typing', (data) => {
-  /*
-  {
-    chatRoomId: '507f1f77bcf86cd799439012',
-    userId: '507f1f77bcf86cd799439013',
-    nickname: '익명456',
-    isTyping: true
+{
+  "type": "typing",
+  "data": {
+    "chatRoomId": "507f1f77bcf86cd799439012",
+    "userId": "507f1f77bcf86cd799439013",
+    "nickname": "익명456",
+    "isTyping": true
   }
-  */
-});
+}
 ```
 
-#### 5.2.5 매칭 알림
+#### 5.3.5 매칭 알림
 
-```javascript
+```json
 // [Server → Client] New Match Notification
-socket.on('match:new', (data) => {
-  /*
-  {
-    chatRoomId: '507f1f77bcf86cd799439012',
-    matchedUser: {
-      userId: '507f1f77bcf86cd799439013',
-      nickname: '익명456',
-      profileImage: 'https://...',
-      distance: 87.5
+{
+  "type": "match_new",
+  "data": {
+    "chatRoomId": "507f1f77bcf86cd799439012",
+    "matchedUser": {
+      "userId": "507f1f77bcf86cd799439013",
+      "nickname": "익명456",
+      "profileImage": "https://...",
+      "distance": 87.5
     },
-    matchedAt: '2024-01-01T12:00:00Z'
+    "matchedAt": "2024-01-01T12:00:00Z"
   }
-  */
-});
+}
 ```
 
-### 5.3 에러 처리
+#### 5.3.6 Heartbeat (Ping/Pong)
 
-```javascript
-// Error Codes
-const ERROR_CODES = {
-  AUTH_FAILED: 'Authentication failed',
-  ROOM_NOT_FOUND: 'Chat room not found',
-  PERMISSION_DENIED: 'Permission denied',
-  RATE_LIMIT: 'Rate limit exceeded',
-  INVALID_MESSAGE: 'Invalid message format',
-  USER_BLOCKED: 'User is blocked',
-  CONNECTION_LOST: 'Connection lost'
-};
+```json
+// [Server → Client] Ping (WebSocket Ping Frame)
+// Opcode: 0x9, Payload: timestamp
 
-// Error Event
-socket.on('error', (error) => {
-  /*
-  {
-    code: 'ROOM_NOT_FOUND',
-    message: 'Chat room not found',
-    timestamp: '2024-01-01T12:00:00Z'
+// [Client → Server] Pong (WebSocket Pong Frame)
+// Opcode: 0xA, Payload: same timestamp
+
+// Heartbeat Monitoring
+{
+  "type": "heartbeat_timeout",
+  "data": {
+    "message": "Connection timeout - no pong received",
+    "lastPongTime": "2024-01-01T12:00:00Z"
   }
-  */
-});
+}
+```
+
+### 5.4 에러 처리
+
+```json
+// Error Message Format
+{
+  "type": "error",
+  "error": {
+    "code": "ROOM_NOT_FOUND",
+    "message": "Chat room not found",
+    "timestamp": "2024-01-01T12:00:00Z",
+    "details": {}
+  }
+}
+
+// Error Codes
+{
+  "AUTH_FAILED": "Authentication failed",
+  "ROOM_NOT_FOUND": "Chat room not found",
+  "PERMISSION_DENIED": "Permission denied",
+  "RATE_LIMIT": "Rate limit exceeded",
+  "INVALID_MESSAGE": "Invalid message format",
+  "USER_BLOCKED": "User is blocked",
+  "CONNECTION_LOST": "Connection lost",
+  "HEARTBEAT_TIMEOUT": "Heartbeat timeout"
+}
 ```
 
 ---
@@ -1221,53 +1595,168 @@ class ChatRepositoryImpl @Inject constructor(
 }
 ```
 
-#### 6.2.3 Socket Manager
+#### 6.2.3 WebSocket Manager (Native WebSocket)
 
 ```kotlin
 @Singleton
-class SocketManager @Inject constructor(
-    private val appPreferences: AppPreferences
+class WebSocketManager @Inject constructor(
+    private val appPreferences: AppPreferences,
+    private val okHttpClient: OkHttpClient,
+    private val json: Json
 ) {
-    private var socket: Socket? = null
+    private var webSocket: WebSocket? = null
     private val messageFlow = MutableSharedFlow<Message>()
+    private var heartbeatJob: Job? = null
+    private var lastPongTime = AtomicLong(System.currentTimeMillis())
+
+    private val listener = object : WebSocketListener() {
+        override fun onOpen(webSocket: WebSocket, response: Response) {
+            Log.d("WebSocket", "Connected")
+            authenticate()
+            startHeartbeatMonitor()
+        }
+
+        override fun onMessage(webSocket: WebSocket, text: String) {
+            try {
+                val wsMessage = json.decodeFromString<WebSocketMessage>(text)
+                handleMessage(wsMessage)
+            } catch (e: Exception) {
+                Log.e("WebSocket", "Parse error: $e")
+            }
+        }
+
+        override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+            // Handle binary messages if needed
+        }
+
+        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+            Log.d("WebSocket", "Closing: $code / $reason")
+            stopHeartbeatMonitor()
+        }
+
+        override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+            Log.d("WebSocket", "Closed: $code / $reason")
+            stopHeartbeatMonitor()
+        }
+
+        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+            Log.e("WebSocket", "Error: ${t.message}")
+            stopHeartbeatMonitor()
+            reconnect()
+        }
+
+        // Pong 수신 처리
+        override fun onPong(webSocket: WebSocket, payload: ByteString) {
+            lastPongTime.set(System.currentTimeMillis())
+            Log.d("WebSocket", "Pong received")
+        }
+    }
 
     fun connect() {
         val token = appPreferences.getAuthToken() ?: return
 
-        val opts = IO.Options().apply {
-            auth = mapOf("token" to token)
-            reconnection = true
-            reconnectionAttempts = 5
-            reconnectionDelay = 1000
+        val request = Request.Builder()
+            .url("wss://api.hithere.com/ws")
+            .addHeader("Authorization", "Bearer $token")
+            .build()
+
+        webSocket = okHttpClient.newWebSocket(request, listener)
+    }
+
+    private fun authenticate() {
+        val token = appPreferences.getAuthToken() ?: return
+        val authMessage = WebSocketMessage(
+            type = "auth",
+            data = mapOf("token" to token)
+        )
+        sendMessage(authMessage)
+    }
+
+    private fun startHeartbeatMonitor() {
+        heartbeatJob = CoroutineScope(Dispatchers.IO).launch {
+            while (isActive) {
+                delay(30000) // 30초마다
+
+                // Ping 전송
+                webSocket?.send(ByteString.of())
+
+                // Pong 타임아웃 체크 (90초)
+                val timeSinceLastPong = System.currentTimeMillis() - lastPongTime.get()
+                if (timeSinceLastPong > 90000) {
+                    Log.w("WebSocket", "Heartbeat timeout")
+                    webSocket?.close(1000, "Heartbeat timeout")
+                    reconnect()
+                    break
+                }
+            }
         }
+    }
 
-        socket = IO.socket("wss://api.hithere.com", opts).apply {
-            on(Socket.EVENT_CONNECT) {
-                Log.d("Socket", "Connected")
-            }
+    private fun stopHeartbeatMonitor() {
+        heartbeatJob?.cancel()
+        heartbeatJob = null
+    }
 
-            on("chat:message") { args ->
-                val data = args[0] as JSONObject
-                val message = parseMessage(data)
-                messageFlow.tryEmit(message)
-            }
-
+    private fun reconnect() {
+        CoroutineScope(Dispatchers.IO).launch {
+            delay(1000) // 1초 대기
             connect()
         }
     }
 
     fun sendMessage(message: Message) {
-        socket?.emit("chat:send", JSONObject().apply {
-            put("chatRoomId", message.chatRoomId)
-            put("content", message.content)
-            put("messageType", message.messageType.name.lowercase())
-        })
+        val wsMessage = WebSocketMessage(
+            type = "message",
+            data = mapOf(
+                "chatRoomId" to message.chatRoomId,
+                "content" to message.content,
+                "messageType" to message.messageType.name.lowercase(),
+                "tempId" to message.tempId
+            )
+        )
+        sendMessage(wsMessage)
+    }
+
+    private fun sendMessage(wsMessage: WebSocketMessage) {
+        val jsonString = json.encodeToString(wsMessage)
+        webSocket?.send(jsonString)
+    }
+
+    private fun handleMessage(wsMessage: WebSocketMessage) {
+        when (wsMessage.type) {
+            "auth_success" -> {
+                Log.d("WebSocket", "Authenticated")
+            }
+            "message" -> {
+                val message = parseMessage(wsMessage.data)
+                messageFlow.tryEmit(message)
+            }
+            "message_ack" -> {
+                // Handle message ACK
+            }
+            "error" -> {
+                Log.e("WebSocket", "Server error: ${wsMessage.error}")
+            }
+        }
     }
 
     fun observeMessages(roomId: String): Flow<Message> {
         return messageFlow.filter { it.chatRoomId == roomId }
     }
+
+    fun disconnect() {
+        stopHeartbeatMonitor()
+        webSocket?.close(1000, "Normal closure")
+        webSocket = null
+    }
 }
+
+@Serializable
+data class WebSocketMessage(
+    val type: String,
+    val data: Map<String, Any>? = null,
+    val error: Map<String, String>? = null
+)
 ```
 
 ---
@@ -1506,106 +1995,171 @@ Consent:
 
 ### 8.1 디자인 시스템
 
-#### 8.1.1 컬러 팔레트
+#### 8.1.1 컬러 팔레트 (Figma 디자인 시스템)
 
 ```kotlin
 object AppColors {
-    // Primary Colors (단국대 브랜드 컬러)
-    val Primary = Color(0xFF003DA5)        // 단국대 블루
-    val PrimaryVariant = Color(0xFF002A73)
-    val PrimaryLight = Color(0xFF4A7CC7)
+    // Primary Colors (Figma Design - Modern Blue)
+    val Primary500 = Color(0xFF1D61E7)      // Main Blue
+    val Primary400 = Color(0xFF4D81E7)      // Light Blue
+    val Primary600 = Color(0xFF0052B4)      // Dark Blue (Icons)
 
-    // Secondary Colors
-    val Secondary = Color(0xFFFF6B35)      // 활기찬 오렌지
-    val SecondaryVariant = Color(0xFFE55A2B)
+    // Background Colors
+    val BackgroundDark = Color(0xFF0D0D1B)  // Dark Navy Background
+    val BackgroundLight = Color(0xFFFFFFFF) // White
 
-    // Neutral Colors
-    val Background = Color(0xFFF8F9FA)
-    val Surface = Color(0xFFFFFFFF)
-    val SurfaceVariant = Color(0xFFF1F3F5)
+    // Surface Colors
+    val SurfaceWhite = Color(0xFFFFFFFF)
+    val SurfaceDark = Color(0xFF1A1C1E)
 
     // Text Colors
-    val TextPrimary = Color(0xFF212529)
-    val TextSecondary = Color(0xFF6C757D)
-    val TextHint = Color(0xFFADB5BD)
+    val TextPrimary = Color(0xFFEEEEEE)     // Off-White (다크 테마용)
+    val TextSecondary = Color(0xFF6C7278)   // Gray
+    val TextTertiary = Color(0xFFACB5BB)    // Light Gray
+    val TextDark = Color(0xFF1A1C1E)        // Dark Gray (라이트 테마용)
 
     // Status Colors
     val Success = Color(0xFF28A745)
     val Error = Color(0xFFDC3545)
     val Warning = Color(0xFFFFC107)
     val Info = Color(0xFF17A2B8)
-
-    // Chat Message Colors
-    val MessageMine = Color(0xFF003DA5)
-    val MessageOther = Color(0xFFE9ECEF)
 }
+
+// 디자인 철학:
+// - 다크 네이비 배경 (#0D0D1B)으로 현대적이고 세련된 느낌
+// - 블루 계열 Primary 색상으로 신뢰감과 전문성 표현
+// - 화이트 카드 컨테이너로 컨텐츠 강조
+// - 높은 대비율로 가독성 향상
 ```
 
-#### 8.1.2 타이포그래피
+#### 8.1.2 타이포그래피 (Inter Font Style - Figma)
 
 ```kotlin
-object AppTypography {
-    val Heading1 = TextStyle(
+val Typography = Typography(
+    // Headings
+    displayLarge = TextStyle(
+        fontFamily = FontFamily.Default, // Inter equivalent
         fontWeight = FontWeight.Bold,
-        fontSize = 28.sp,
-        lineHeight = 36.sp
-    )
+        fontSize = 32.sp,
+        lineHeight = 41.6.sp,    // 1.3x
+        letterSpacing = (-0.64).sp
+    ),
 
-    val Heading2 = TextStyle(
-        fontWeight = FontWeight.Bold,
+    headlineSmall = TextStyle(
+        fontFamily = FontFamily.Default,
+        fontWeight = FontWeight.SemiBold,
         fontSize = 24.sp,
-        lineHeight = 32.sp
-    )
+        lineHeight = 32.sp,
+        letterSpacing = 0.sp
+    ),
 
-    val Body1 = TextStyle(
-        fontWeight = FontWeight.Normal,
+    // Body Text
+    bodyLarge = TextStyle(
+        fontFamily = FontFamily.Default,
+        fontWeight = FontWeight.Medium,
         fontSize = 16.sp,
-        lineHeight = 24.sp,
-        letterSpacing = 0.15.sp
-    )
+        lineHeight = 22.4.sp,    // 1.4x
+        letterSpacing = 0.sp
+    ),
 
-    val Caption = TextStyle(
-        fontWeight = FontWeight.Normal,
+    bodyMedium = TextStyle(
+        fontFamily = FontFamily.Default,
+        fontWeight = FontWeight.Medium,
+        fontSize = 14.sp,
+        lineHeight = 19.6.sp,    // 1.4x
+        letterSpacing = (-0.14).sp
+    ),
+
+    bodySmall = TextStyle(
+        fontFamily = FontFamily.Default,
+        fontWeight = FontWeight.Medium,
         fontSize = 12.sp,
-        lineHeight = 16.sp
+        lineHeight = 16.8.sp,    // 1.4x
+        letterSpacing = (-0.12).sp
+    ),
+
+    // Labels
+    labelLarge = TextStyle(
+        fontFamily = FontFamily.Default,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 14.sp,
+        lineHeight = 19.6.sp,
+        letterSpacing = 0.sp
+    ),
+
+    labelMedium = TextStyle(
+        fontFamily = FontFamily.Default,
+        fontWeight = FontWeight.Medium,
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
+        letterSpacing = 0.sp
     )
-}
+)
+
+// 타이포그래피 원칙:
+// - Inter 폰트 스타일 (Material 3 기본 폰트 사용)
+// - 명확한 계층 구조 (Display > Headline > Body > Label)
+// - 적절한 Line Height (1.3x~1.4x)로 가독성 향상
+// - Negative Letter Spacing으로 모던한 느낌
 ```
 
 ### 8.2 화면별 UI 사양
 
-#### 8.2.1 로그인/회원가입
+#### 8.2.1 로그인/회원가입 (Figma Design)
 
 ```
 ┌─────────────────────────────────────┐
+│    [Dark Navy Background #0D0D1B]   │
 │                                     │
-│         [HIThere Logo]              │
 │                                     │
-│    "단국대 학생들의 즉석 만남"          │
+│         HIThere                     │  ← Display Large, Bold, #EEEEEE
 │                                     │
-│  ┌─────────────────────────────┐   │
-│  │ 📧 이메일 (단국대)           │   │
-│  │ xxx@dankook.ac.kr           │   │
-│  └─────────────────────────────┘   │
+│    "단국대 학생들의 즉석 만남"         │  ← Body Medium, #6C7278
 │                                     │
-│  ┌─────────────────────────────┐   │
-│  │ 🔒 비밀번호                   │   │
-│  │ ••••••••                    │   │
-│  └─────────────────────────────┘   │
 │                                     │
-│  ┌─────────────────────────────┐   │
-│  │        로그인               │   │
-│  └─────────────────────────────┘   │
+│  ╔═════════════════════════════╗   │
+│  ║   [White Card Container]    ║   │  ← Surface White, Rounded 24dp
+│  ║                             ║   │
+│  ║  ┌───────────────────────┐ ║   │
+│  ║  │ 📧 이메일              │ ║   │  ← Icon: Primary500
+│  ║  │ xxx@dankook.ac.kr     │ ║   │  ← Text: TextDark
+│  ║  └───────────────────────┘ ║   │  ← Border: Rounded 12dp
+│  ║                             ║   │
+│  ║  ┌───────────────────────┐ ║   │
+│  ║  │ 🔒 비밀번호            │ ║   │  ← Icon: Primary500
+│  ║  │ ••••••••        👁    │ ║   │  ← Text: TextDark
+│  ║  └───────────────────────┘ ║   │  ← Border: Rounded 12dp
+│  ║                             ║   │
+│  ║  ┌───────────────────────┐ ║   │
+│  ║  │      로그인           │ ║   │  ← Primary500 Button
+│  ║  └───────────────────────┘ ║   │  ← Height: 56dp, Rounded 12dp
+│  ║                             ║   │
+│  ╚═════════════════════════════╝   │
 │                                     │
-│       계정이 없으신가요?             │
-│       [회원가입]                    │
+│    계정이 없으신가요? [회원가입]      │  ← Secondary: #6C7278
+│                     └─Primary400    │
+│                                     │
 └─────────────────────────────────────┘
+
+컬러 스킴:
+- Background: #0D0D1B (Dark Navy)
+- Card Container: #FFFFFF (White, 24dp rounded)
+- Primary Button: #1D61E7 (Blue, 12dp rounded)
+- Input Border (Focused): #1D61E7
+- Input Border (Unfocused): #ACB5BB
+- Icons: #1D61E7 (Primary500)
+- Text on White: #1A1C1E (TextDark)
+- Secondary Text: #6C7278
+- Link Text: #4D81E7 (Primary400)
 
 UX 요구사항:
 - @dankook.ac.kr 도메인만 허용
 - 실시간 유효성 검사
-- 로딩 상태 표시
-- 에러 메시지 필드 하단 표시
+- 로딩 상태 표시 (CircularProgressIndicator)
+- 에러 메시지 필드 하단 표시 (#DC3545)
+- Card elevation: 8dp
+- Input fields: 12dp rounded corners
+- Button: 56dp height, 12dp rounded corners
 ```
 
 #### 8.2.2 매칭 화면
@@ -1794,15 +2348,18 @@ Phase 4: Launch (2주)
 ```yaml
 Backend:
   - Database indexing (2dsphere, compound)
-  - Redis caching
-  - API response caching
+  - MongoDB Aggregation Pipeline 활용
+  - Application-level in-memory caching
+  - Connection pool 최적화
   - Load balancing
+  - WebSocket connection pooling
 
 Android:
   - Image caching (Coil)
   - Request batching
   - Response compression
   - RecyclerView optimization
+  - WebSocket 재사용
 ```
 
 #### 모니터링

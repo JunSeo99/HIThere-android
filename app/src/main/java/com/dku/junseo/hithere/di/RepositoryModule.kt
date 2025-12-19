@@ -1,7 +1,9 @@
 package com.dku.junseo.hithere.di
 
 import com.dku.junseo.hithere.data.repository.AuthRepositoryImpl
+import com.dku.junseo.hithere.data.repository.UserRepositoryImpl
 import com.dku.junseo.hithere.domain.repository.AuthRepository
+import com.dku.junseo.hithere.domain.repository.UserRepository
 import dagger.Binds
 import dagger.Module
 import dagger.hilt.InstallIn
@@ -17,4 +19,10 @@ abstract class RepositoryModule {
     abstract fun bindAuthRepository(
         impl: AuthRepositoryImpl
     ): AuthRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindUserRepository(
+        impl: UserRepositoryImpl
+    ): UserRepository
 }

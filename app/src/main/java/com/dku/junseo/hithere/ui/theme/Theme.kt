@@ -11,26 +11,48 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalContext
 
+// HIThere Dark Theme (Figma Design)
 private val DarkColorScheme = darkColorScheme(
-    primary = Purple80,
-    secondary = PurpleGrey80,
-    tertiary = Pink80
+    primary = Primary500,
+    onPrimary = SurfaceWhite,
+    primaryContainer = Primary600,
+    onPrimaryContainer = TextPrimary,
+
+    secondary = Primary400,
+    onSecondary = SurfaceWhite,
+
+    background = BackgroundDark,
+    onBackground = TextPrimary,
+
+    surface = SurfaceDark,
+    onSurface = TextPrimary,
+    surfaceVariant = SurfaceWhite,
+    onSurfaceVariant = TextDark,
+
+    error = Error,
+    onError = SurfaceWhite
 )
 
+// HIThere Light Theme (Optional - 다크 테마 권장)
 private val LightColorScheme = lightColorScheme(
-    primary = Purple40,
-    secondary = PurpleGrey40,
-    tertiary = Pink40
+    primary = Primary500,
+    onPrimary = SurfaceWhite,
+    primaryContainer = Primary400,
+    onPrimaryContainer = TextDark,
 
-    /* Other default colors to override
-    background = Color(0xFFFFFBFE),
-    surface = Color(0xFFFFFBFE),
-    onPrimary = Color.White,
-    onSecondary = Color.White,
-    onTertiary = Color.White,
-    onBackground = Color(0xFF1C1B1F),
-    onSurface = Color(0xFF1C1B1F),
-    */
+    secondary = Primary600,
+    onSecondary = SurfaceWhite,
+
+    background = BackgroundLight,
+    onBackground = TextDark,
+
+    surface = SurfaceWhite,
+    onSurface = TextDark,
+    surfaceVariant = SurfaceDark,
+    onSurfaceVariant = TextPrimary,
+
+    error = Error,
+    onError = SurfaceWhite
 )
 
 @Composable

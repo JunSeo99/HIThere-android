@@ -4,9 +4,6 @@ import com.squareup.moshi.JsonClass
 
 @JsonClass(generateAdapter = true)
 data class RegisterRequest(
-    val firebaseUid: String,
     val email: String,
-    val nickname: String,
-    val studentId: String,
-    val idToken: String
+    val password: String
 )

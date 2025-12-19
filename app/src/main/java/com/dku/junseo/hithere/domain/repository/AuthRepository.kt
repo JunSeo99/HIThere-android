@@ -5,9 +5,7 @@ import com.dku.junseo.hithere.domain.model.User
 interface AuthRepository {
     suspend fun register(
         email: String,
-        password: String,
-        nickname: String,
-        studentId: String
+        password: String
     ): Result<User>
 
     suspend fun login(

@@ -7,8 +7,18 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dku.junseo.hithere.presentation.auth.login.LoginScreen
+import com.dku.junseo.hithere.presentation.auth.register.RegisterScreen
+import com.dku.junseo.hithere.presentation.auth.session.SessionViewModel
+import com.dku.junseo.hithere.presentation.home.HomeScreen
 import com.dku.junseo.hithere.ui.theme.HIThereTheme
 import dagger.hilt.android.AndroidEntryPoint
 
@@ -23,16 +33,56 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
-                    LoginScreen(
-                        onNavigateToHome = {
-                            // TODO: Navigate to home screen
-                        },
-                        onNavigateToRegister = {
-                            // TODO: Navigate to register screen
+                    val sessionViewModel: SessionViewModel = hiltViewModel()
+                    val sessionState by sessionViewModel.state.collectAsStateWithLifecycle()
+                    var currentScreen by remember { mutableStateOf(AuthScreen.Login) }
+
+                    LaunchedEffect(sessionState.isLoggedIn) {
+                        if (!sessionState.isLoggedIn) {
+                            currentScreen = AuthScreen.Login
                         }
-                    )
+                    }
+
+                    when {
+                        sessionState.isLoggedIn -> {
+                            HomeScreen(
+                                onNavigateToProfile = {
+                                    // TODO: Navigate to profile
+                                },
+                                onNavigateToChat = {
+                                    // TODO: Navigate to chat list
+                                },
+                                onStartMatching = {
+                                    // TODO: Start matching process
+                                }
+                            )
+                        }
+                        currentScreen == AuthScreen.Login -> {
+                            LoginScreen(
+                                onNavigateToHome = {
+                                    currentScreen = AuthScreen.Home
+                                },
+                                onNavigateToRegister = {
+                                    currentScreen = AuthScreen.Register
+                                }
+                            )
+                        }
+                        currentScreen == AuthScreen.Register -> {
+                            RegisterScreen(
+                                onNavigateBack = { currentScreen = AuthScreen.Login },
+                                onNavigateToHome = { currentScreen = AuthScreen.Home }
+                            )
+                        }
+                        else -> Unit
+                    }
                 }
             }
         }
     }
+}
+
+private enum class AuthScreen {
+    Login,
+    Register,
+    Home
 }
