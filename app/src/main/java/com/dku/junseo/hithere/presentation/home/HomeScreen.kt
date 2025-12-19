@@ -395,7 +395,7 @@ fun AnimatedRadar(
                         ),
                         radius = 12f
                     ),
-                    radius = 8f,
+                    radius = 12f,
                     center = Offset(markerX, markerY)
                 )
 
@@ -407,16 +407,16 @@ fun AnimatedRadar(
                             markerColor.copy(alpha = twinkle),
                             markerColor.copy(alpha = 0.6f * twinkle)
                         ),
-                        radius = 4f
+                        radius = 8f
                     ),
-                    radius = 4f,
+                    radius = 8f,
                     center = Offset(markerX, markerY)
                 )
 
                 // Inner highlight (별처럼 반짝이는 효과)
                 drawCircle(
                     color = Color.White.copy(alpha = 0.9f * twinkle),
-                    radius = 1.5f,
+                    radius = 8.5f,
                     center = Offset(markerX - 1f, markerY - 1f)
                 )
             }

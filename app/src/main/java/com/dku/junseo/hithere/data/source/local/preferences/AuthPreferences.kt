@@ -56,6 +56,12 @@ class AuthPreferences @Inject constructor(
         }
     }
 
+    fun getUserId(): Flow<String?> {
+        return dataStore.data.map { preferences ->
+            preferences[Keys.USER_ID]
+        }
+    }
+
     suspend fun clear() {
         dataStore.edit { preferences ->
             preferences.clear()

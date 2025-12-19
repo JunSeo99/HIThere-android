@@ -32,12 +32,14 @@ class ChatSocketManager @Inject constructor(
     private var webSocket: WebSocket? = null
     private var isConnected: Boolean = false
     private var accessToken: String? = null
-    private val pendingSubscriptions = linkedSetOf<String>()
+    private val subscribedDestinations = linkedSetOf<String>()
+    private val activeSubscriptions = linkedSetOf<String>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var heartbeatJob: Job? = null
     private var lastReceivedAt: Long = 0L
     private var lastWsUrl: String? = null
     private var reconnectJob: Job? = null
+    private var activeRoomId: String? = null
 
     suspend fun connect(wsUrl: String) {
         if (webSocket != null) {
@@ -64,21 +66,23 @@ class ChatSocketManager @Inject constructor(
         webSocket?.close(1000, "Normal closure")
         webSocket = null
         isConnected = false
-        pendingSubscriptions.clear()
+        activeSubscriptions.clear()
         stopHeartbeat()
     }
 
     fun subscribe(roomId: String) {
         val destination = "/topic/rooms/$roomId"
-        if (isConnected) {
+        if (!subscribedDestinations.add(destination) && isConnected) {
+            return
+        }
+
+        if (isConnected && activeSubscriptions.add(destination)) {
             sendFrame(
                 buildSubscribeFrame(
                     id = "sub-$roomId",
                     destination = destination
                 )
             )
-        } else {
-            pendingSubscriptions.add(destination)
         }
     }
 
@@ -111,6 +115,25 @@ class ChatSocketManager @Inject constructor(
         )
     }
 
+    fun enterRoom(roomId: String) {
+        val body = JSONObject()
+            .put("roomId", roomId)
+            .toString()
+
+        sendFrame(
+            buildSendFrame(
+                destination = "/app/chat.enter",
+                body = body
+            )
+        )
+    }
+
+    fun setActiveRoom(roomId: String?) {
+        activeRoomId = roomId
+    }
+
+    fun getActiveRoom(): String? = activeRoomId
+
     private fun sendFrame(frame: String) {
         webSocket?.send(frame)
     }
@@ -130,15 +153,16 @@ class ChatSocketManager @Inject constructor(
                     "CONNECTED" -> {
                         isConnected = true
                         startHeartbeat()
-                        pendingSubscriptions.forEach { destination ->
+                        activeSubscriptions.clear()
+                        subscribedDestinations.forEach { destination ->
                             sendFrame(
                                 buildSubscribeFrame(
                                     id = "sub-${destination.substringAfterLast("/")}",
                                     destination = destination
                                 )
                             )
+                            activeSubscriptions.add(destination)
                         }
-                        pendingSubscriptions.clear()
                         _events.tryEmit(SocketEvent.Connected)
                     }
                     "MESSAGE" -> handleMessageFrame(frame)
@@ -167,26 +191,48 @@ class ChatSocketManager @Inject constructor(
         val roomId = json.optString("roomId", "")
         if (roomId.isBlank()) return
 
-        if (json.has("content")) {
-            _events.tryEmit(
-                SocketEvent.ChatMessage(
-                    roomId = roomId,
-                    messageId = json.optString("messageId", ""),
-                    senderId = json.optString("senderId", ""),
-                    type = json.optString("type", "TEXT"),
-                    content = json.optString("content", ""),
-                    createdAt = json.optString("createdAt", "")
-                )
-            )
-        } else if (json.has("readerId")) {
-            _events.tryEmit(
-                SocketEvent.ReadReceipt(
-                    roomId = roomId,
-                    readerId = json.optString("readerId", ""),
-                    messageId = json.optString("messageId", ""),
-                    readAt = json.optString("readAt", "")
-                )
-            )
+        when {
+            json.has("content") -> {
+                // 채팅 메시지
+                scope.launch {
+                    _events.emit(
+                        SocketEvent.ChatMessage(
+                            roomId = roomId,
+                            messageId = json.optString("messageId", ""),
+                            senderId = json.optString("senderId", ""),
+                            type = json.optString("type", "TEXT"),
+                            content = json.optString("content", ""),
+                            createdAt = json.optString("createdAt", "")
+                        )
+                    )
+                }
+            }
+            json.has("lastReadMessageId") -> {
+                // 전체 읽음 처리
+                scope.launch {
+                    _events.emit(
+                        SocketEvent.ReadAllReceipt(
+                            roomId = roomId,
+                            readerId = json.optString("readerId", ""),
+                            lastReadMessageId = json.optString("lastReadMessageId", ""),
+                            readAt = json.optString("readAt", "")
+                        )
+                    )
+                }
+            }
+            json.has("messageId") -> {
+                // 단일 메시지 읽음 처리
+                scope.launch {
+                    _events.emit(
+                        SocketEvent.ReadReceipt(
+                            roomId = roomId,
+                            readerId = json.optString("readerId", ""),
+                            messageId = json.optString("messageId", ""),
+                            readAt = json.optString("readAt", "")
+                        )
+                    )
+                }
+            }
         }
     }
 
@@ -195,7 +241,7 @@ class ChatSocketManager @Inject constructor(
             append("CONNECT\n")
             append("accept-version:1.2\n")
             append("heart-beat:10000,10000\n")
-            append("Authorization: Bearer $token\n")
+            append("Authorization:Bearer $token\n")
             append("\n")
             append('\u0000')
         }
@@ -301,6 +347,13 @@ sealed class SocketEvent {
         val roomId: String,
         val readerId: String,
         val messageId: String,
+        val readAt: String
+    ) : SocketEvent()
+
+    data class ReadAllReceipt(
+        val roomId: String,
+        val readerId: String,
+        val lastReadMessageId: String,
         val readAt: String
     ) : SocketEvent()
 

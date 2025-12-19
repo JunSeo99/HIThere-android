@@ -42,7 +42,7 @@ class ChatListViewModel @Inject constructor(
                     ChatRoomUi(
                         id = room.roomId,
                         nickname = room.otherNickname,
-                        lastMessage = room.lastMessage ?: "공지 메시지가 있습니다",
+                        lastMessage = room.lastMessage ?: "",
                         time = formatTime(room.lastMessageAt.ifBlank { room.updatedAt }),
                         unreadCount = room.unreadCount.toInt()
                     )
@@ -67,7 +67,7 @@ class ChatListViewModel @Inject constructor(
 
     private fun observeSocketEvents() {
         viewModelScope.launch {
-            chatSocketManager.events.collectLatest { event ->
+            chatSocketManager.events.collect { event ->
                 when (event) {
                     is SocketEvent.ChatMessage -> handleIncomingMessage(event)
                     else -> Unit
@@ -76,9 +76,39 @@ class ChatListViewModel @Inject constructor(
         }
     }
 
+    fun markRoomAsRead(roomId: String) {
+        _state.update { current ->
+            val updatedRooms = current.rooms.map { room ->
+                if (room.id == roomId) {
+                    room.copy(unreadCount = 0)
+                } else {
+                    room
+                }
+            }
+            current.copy(rooms = updatedRooms)
+        }
+    }
+
     private fun handleIncomingMessage(event: SocketEvent.ChatMessage) {
         val formattedTime = formatTime(event.createdAt)
         _state.update { current ->
+
+            // 방 목록에 해당 roomId가 있는지 확인
+            val roomExists = current.rooms.any { it.id == event.roomId }
+
+            // 방이 없으면 목록을 새로고침
+            if (!roomExists) {
+                loadRooms()
+                return@update current
+            }
+
+            // 현재 접속 중인 방인지 확인
+            val isActiveRoom = chatSocketManager.getActiveRoom() == event.roomId
+
+            // 공지 메시지인지 확인 (senderId가 빈 문자열)
+            val isNoticeMessage = event.senderId.isBlank()
+
+            // 방이 있으면 업데이트
             val updatedRooms = current.rooms.map { room ->
                 if (room.id != event.roomId) {
                     room
@@ -86,7 +116,8 @@ class ChatListViewModel @Inject constructor(
                     room.copy(
                         lastMessage = event.content.ifBlank { "새 메시지" },
                         time = if (formattedTime.isBlank()) room.time else formattedTime,
-                        unreadCount = room.unreadCount + 1
+                        // 접속 중인 방이거나 공지 메시지면 unreadCount 증가하지 않음
+                        unreadCount = if (isActiveRoom || isNoticeMessage) room.unreadCount else room.unreadCount + 1
                     )
                 }
             }

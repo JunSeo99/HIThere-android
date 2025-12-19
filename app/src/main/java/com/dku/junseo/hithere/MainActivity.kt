@@ -19,6 +19,7 @@ import com.dku.junseo.hithere.presentation.auth.login.LoginScreen
 import com.dku.junseo.hithere.presentation.auth.register.RegisterScreen
 import com.dku.junseo.hithere.presentation.auth.session.SessionViewModel
 import com.dku.junseo.hithere.presentation.chatlist.ChatListScreen
+import com.dku.junseo.hithere.presentation.chatroom.ChatRoomScreen
 import com.dku.junseo.hithere.presentation.home.HomeScreen
 import com.dku.junseo.hithere.ui.theme.HIThereTheme
 import dagger.hilt.android.AndroidEntryPoint
@@ -36,14 +37,17 @@ class MainActivity : ComponentActivity() {
                 ) {
                     val sessionViewModel: SessionViewModel = hiltViewModel()
                     val sessionState by sessionViewModel.state.collectAsStateWithLifecycle()
+                    val chatListViewModel: com.dku.junseo.hithere.presentation.chatlist.ChatListViewModel = hiltViewModel()
                     var currentScreen by remember { mutableStateOf(AuthScreen.Login) }
+                    var selectedRoomId by remember { mutableStateOf("") }
+                    var selectedNickname by remember { mutableStateOf("") }
 
                     LaunchedEffect(sessionState.isLoggedIn) {
                         currentScreen = if (sessionState.isLoggedIn) {
-                            if (currentScreen == AuthScreen.ChatList) {
-                                AuthScreen.ChatList
-                            } else {
-                                AuthScreen.Home
+                            when (currentScreen) {
+                                AuthScreen.ChatList,
+                                AuthScreen.ChatRoom -> currentScreen
+                                else -> AuthScreen.Home
                             }
                         } else {
                             AuthScreen.Login
@@ -55,7 +59,20 @@ class MainActivity : ComponentActivity() {
                             when (currentScreen) {
                                 AuthScreen.ChatList -> {
                                     ChatListScreen(
-                                        onNavigateBack = { currentScreen = AuthScreen.Home }
+                                        onNavigateBack = { currentScreen = AuthScreen.Home },
+                                        onNavigateToRoom = { roomId, nickname ->
+                                            selectedRoomId = roomId
+                                            selectedNickname = nickname
+                                            currentScreen = AuthScreen.ChatRoom
+                                        },
+                                        viewModel = chatListViewModel
+                                    )
+                                }
+                                AuthScreen.ChatRoom -> {
+                                    ChatRoomScreen(
+                                        roomId = selectedRoomId,
+                                        otherNickname = selectedNickname,
+                                        onNavigateBack = { currentScreen = AuthScreen.ChatList }
                                     )
                                 }
                                 else -> {
@@ -101,5 +118,6 @@ private enum class AuthScreen {
     Login,
     Register,
     Home,
-    ChatList
+    ChatList,
+    ChatRoom
 }

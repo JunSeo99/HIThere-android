@@ -38,6 +38,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -63,6 +65,7 @@ data class ChatRoomUi(
 @Composable
 fun ChatListScreen(
     onNavigateBack: () -> Unit = {},
+    onNavigateToRoom: (roomId: String, nickname: String) -> Unit = { _, _ -> },
     viewModel: ChatListViewModel = hiltViewModel()
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -125,7 +128,13 @@ fun ChatListScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     items(state.rooms, key = { it.id }) { room ->
-                        ChatRoomCard(room = room)
+                        ChatRoomCard(
+                            room = room,
+                            onClick = {
+                                viewModel.markRoomAsRead(room.id)
+                                onNavigateToRoom(room.id, room.nickname)
+                            }
+                        )
                     }
                 }
             }
@@ -158,9 +167,16 @@ private fun EmptyChatList() {
 }
 
 @Composable
-private fun ChatRoomCard(room: ChatRoomUi) {
+private fun ChatRoomCard(
+    room: ChatRoomUi,
+    onClick: () -> Unit
+) {
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .pointerInput(Unit) {
+                detectTapGestures(onTap = { onClick() })
+            },
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = SurfaceDark),
         elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
