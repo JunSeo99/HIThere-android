@@ -71,6 +71,11 @@ fun ChatListScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
+    // 화면 접속 시마다 채팅방 목록 새로고침
+    LaunchedEffect(Unit) {
+        viewModel.refreshRooms()
+    }
+
     LaunchedEffect(Unit) {
         viewModel.events.collect { event ->
             when (event) {

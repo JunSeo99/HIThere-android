@@ -188,6 +188,7 @@ fun ChatRoomScreen(
             val listState = rememberLazyListState()
             val autoScrollThresholdPx = with(LocalDensity.current) { 300.dp.toPx() }
             var wasAtBottom by remember { mutableStateOf(true) }
+            val pagingThresholdIndex = 30
 
             LaunchedEffect(listState, autoScrollThresholdPx) {
                 snapshotFlow {
@@ -201,6 +202,15 @@ fun ChatRoomScreen(
                 if (wasAtBottom) {
                     listState.animateScrollToItem(0)
                 }
+            }
+
+            LaunchedEffect(listState, state.hasMore, state.isLoading) {
+                snapshotFlow { listState.firstVisibleItemIndex }
+                    .collect { index ->
+                        if (index >= pagingThresholdIndex) {
+                            viewModel.loadMoreMessages()
+                        }
+                    }
             }
 
             LazyColumn(

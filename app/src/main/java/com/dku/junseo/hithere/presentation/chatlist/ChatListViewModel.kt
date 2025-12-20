@@ -30,8 +30,11 @@ class ChatListViewModel @Inject constructor(
     val events: SharedFlow<ChatListEvent> = _events.asSharedFlow()
 
     init {
-        loadRooms()
         observeSocketEvents()
+    }
+
+    fun refreshRooms() {
+        loadRooms()
     }
 
     private fun loadRooms() {

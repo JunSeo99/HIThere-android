@@ -25,7 +25,12 @@ class RefreshOnForbiddenInterceptor @Inject constructor(
             return response
         }
 
-        if (request.url.encodedPath.contains("/api/v1/auth/refresh")) {
+        // refresh, logout, register, login 엔드포인트는 재시도 제외
+        if (request.url.encodedPath.contains("/api/v1/auth/refresh") ||
+            request.url.encodedPath.contains("/api/v1/auth/logout") ||
+            request.url.encodedPath.contains("/api/v1/auth/register") ||
+            request.url.encodedPath.contains("/api/v1/auth/login")
+        ) {
             return response
         }
 

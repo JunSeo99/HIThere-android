@@ -85,7 +85,9 @@ class AuthRepositoryImpl @Inject constructor(
             authPreferences.clear()
             Result.success(Unit)
         } catch (e: Exception) {
-            Result.failure(e)
+            // 로그아웃 API 실패해도 로컬 토큰은 지워야 함
+            authPreferences.clear()
+            Result.success(Unit)
         }
     }
 
